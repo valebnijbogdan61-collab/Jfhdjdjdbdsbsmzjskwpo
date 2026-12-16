@@ -1,0 +1,72 @@
+name: Build Black Water APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GODOT_VERSION: 3.4.5
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project zips
+        run: |
+          mkdir proj
+          for z in *.zip; do unzip -q -o "$z" -d proj; done
+          P=$(dirname "$(find proj -name project.godot | head -1)")
+          echo "PROJ=$GITHUB_WORKSPACE/$P" >> $GITHUB_ENV
+          ls "$P" "$P/assets"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Android SDK parts
+        run: sdkmanager "platform-tools" "build-tools;30.0.3" "platforms;android-29"
+      - name: Install Godot and export templates
+        run: |
+          B=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          T=https://downloads.tuxfamily.org/godotengine/${GODOT_VERSION}
+          wget -q "$B/Godot_v${GODOT_VERSION}-stable_linux_headless.64.zip" -O godot.zip || wget -q "$T/Godot_v${GODOT_VERSION}-stable_linux_headless.64.zip" -O godot.zip
+          wget -q "$B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O tpl.zip || wget -q "$T/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O tpl.zip
+          mkdir -p ~/godot ~/.local/share/godot/templates
+          unzip -q godot.zip -d ~/godot
+          mv ~/godot/Godot_v${GODOT_VERSION}-stable_linux_headless.64 ~/godot/godot
+          chmod +x ~/godot/godot
+          unzip -q tpl.zip -d ~/tpl
+          mv ~/tpl/templates ~/.local/share/godot/templates/${GODOT_VERSION}.stable
+      - name: Configure Android export
+        run: |
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore ~/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999
+          cd ~ && ~/godot/godot -e -q || true
+          S=$(ls ~/.config/godot/editor_settings-3.tres)
+          {
+            echo "export/android/android_sdk_path = \"$ANDROID_SDK_ROOT\""
+            echo "export/android/adb = \"$ANDROID_SDK_ROOT/platform-tools/adb\""
+            echo "export/android/jarsigner = \"$(which jarsigner)\""
+            echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
+            echo 'export/android/debug_keystore_user = "androiddebugkey"'
+            echo 'export/android/debug_keystore_pass = "android"'
+            echo 'export/android/force_system_user = false'
+            echo 'export/android/shutdown_adb_on_exit = true'
+          } >> "$S"
+      - name: Import project
+        run: timeout 600 ~/godot/godot --path "$PROJ" -e -q || true
+      - name: Export APK
+        run: |
+          mkdir -p "$PROJ/build"
+          ~/godot/godot --path "$PROJ" --export-debug "Android" build/BlackWater.apk
+          test -f "$PROJ/build/BlackWater.apk"
+      - name: Publish release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1-${{ github.run_number }}" "$PROJ/build/BlackWater.apk" --title "Black Water" --notes "Android build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlackWater-apk
+          path: ${{ env.PROJ }}/build/BlackWater.apk
+          
